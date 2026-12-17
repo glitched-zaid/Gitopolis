@@ -1,0 +1,11 @@
+{
+  "name": "gitopolis",
+  "version": "0.1.0",
+  "description": "Turn any git repo into a 3D city: files are buildings, folders are districts, imports are roads, and history is a timeline.",
+  "type": "module",
+  "bin": { "gitopolis": "analyze.mjs" },
+  "files": ["analyze.mjs", "viewer", "README.md", "LICENSE"],
+  "engines": { "node": ">=18" },
+  "keywords": ["git", "visualization", "threejs", "codecity", "developer-tools"],
+  "license": "MIT"
+}

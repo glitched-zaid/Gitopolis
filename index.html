@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>gitopolis</title>
+<meta name="claude:search" content="An interactive 3D city that visualizes any git repository from a city.json file. Files are buildings, folders are districts, imports are arcing roads, recent edits glow, and a timeline replays the repo history. Similar to CodeCity; includes an Express example.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#0b1020;--ink:#dfe6f7;--dim:#8a97b8;--glass:rgba(14,20,40,.78);--line:#26325a;--hot:#ff5c7a;--warm:#ffb454;--road:#5ad1e6;
+box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--ink);font-family:'Space Grotesk',system-ui,-apple-system,'Segoe UI',sans-serif;overflow:hidden}
+*{box-sizing:border-box}
+canvas{display:block;position:fixed;inset:0;width:100%;height:100%;touch-action:none}
+.hud{position:fixed;left:16px;top:calc(env(safe-area-inset-top,0px) + 14px);max-width:min(340px,calc(100vw - 32px));pointer-events:none}
+h1{margin:0;font-size:30px;font-weight:600;letter-spacing:-.02em;overflow-wrap:anywhere}
+.sub{color:var(--dim);font-size:14px;margin-top:2px}
+.stats{margin-top:12px;background:var(--glass);border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:14px;font-variant-numeric:tabular-nums;line-height:1.5;overflow-wrap:anywhere}
+.legend{margin-top:8px;color:var(--dim);font-size:13px;line-height:1.5}
+.legend i{display:inline-block;width:34px;height:8px;border-radius:4px;vertical-align:middle;margin-right:6px;background:linear-gradient(90deg,#4b5d8a,var(--warm),var(--hot))}
+.bar{position:fixed;left:12px;right:12px;bottom:calc(env(safe-area-inset-bottom,0px) + 12px);background:var(--glass);border:1px solid var(--line);border-radius:12px;padding:10px 14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;backdrop-filter:blur(8px)}
+button,.btn{font:inherit;font-weight:600;font-size:14px;background:var(--road);color:#06202a;border:0;border-radius:8px;padding:8px 14px;min-width:70px;cursor:pointer;text-align:center}
+.btn.alt,button.alt{background:transparent;color:var(--ink);border:1px solid var(--line)}
+button:focus-visible,input:focus-visible,.btn:focus-within{outline:2px solid var(--warm);outline-offset:3px}
+input[type=range]{flex:1 1 200px;accent-color:var(--road);min-width:120px}
+.msg{flex:1 1 100%;font-size:14px;color:var(--dim);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.msg b{color:var(--ink);font-weight:600}
+#tip{position:fixed;pointer-events:none;background:var(--glass);border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:13px;display:none;line-height:1.4;font-variant-numeric:tabular-nums;max-width:320px;overflow-wrap:anywhere}
+#empty{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:24px;pointer-events:none}
+#empty div{background:var(--glass);border:1px dashed var(--line);border-radius:14px;padding:26px 30px;max-width:420px;line-height:1.5}
+#empty code{display:block;margin-top:10px;background:#050816;border-radius:8px;padding:8px 10px;font-size:13px;color:var(--road)}
+body.drag #empty div{border-color:var(--road)}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="hud">
+  <h1 id="title">gitopolis</h1>
+  <div class="sub" id="sub"></div>
+  <div class="stats" id="stats" hidden></div>
+  <div class="legend"><i></i>glow: edits in the last 5 steps<br>height: lines of code · roads: imports<br>drag to orbit, scroll to zoom</div>
+</div>
+<div id="empty"><div><b>Drop a city.json here</b><br>Generate one from any git repo:<code>node analyze.mjs . -o city.json</code></div></div>
+<div id="tip"></div>
+<div class="bar">
+  <button id="play">Pause</button>
+  <input id="t" type="range" min="0" max="0" value="0" aria-label="History timeline">
+  <label class="btn alt">Open city.json<input id="file" type="file" accept=".json,application/json" hidden></label>
+  <button class="alt" id="ex">Express example</button>
+  <div class="msg" id="msg"></div>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+(function(){
+var $=function(i){return document.getElementById(i)};
+var canvas=$('c'),slider=$('t'),btn=$('play'),msg=$('msg'),stats=$('stats'),tip=$('tip'),empty=$('empty');
+var renderer=new THREE.WebGLRenderer({canvas:canvas,antialias:true});
+renderer.setPixelRatio(Math.min(2,window.devicePixelRatio||1));renderer.setClearColor(0x0b1020);
+var scene=new THREE.Scene(),cam=new THREE.PerspectiveCamera(48,1,.5,4000);
+scene.add(new THREE.HemisphereLight(0xaec4ff,0x141a33,.95));
+var sun=new THREE.DirectionalLight(0xffe2c0,.85);sun.position.set(-60,90,40);scene.add(sun);
+var ground=new THREE.Mesh(new THREE.PlaneGeometry(6000,6000),new THREE.MeshLambertMaterial({color:0x0e1530}));
+ground.rotation.x=-Math.PI/2;ground.position.y=-.3;scene.add(ground);
+var group=new THREE.Group();scene.add(group);
+var dummy=new THREE.Object3D(),col=new THREE.Color(),C0=new THREE.Color(0x4b5d8a),C1=new THREE.Color(0xffb454),C2=new THREE.Color(0xff5c7a);
+var reduce=!!(window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+// ---------- state ----------
+var files=[],frames=[],meta={},nF=0,mesh=null,lg=null,pos=null,edges=[],SEG=14,K=1,S=100;
+var target=0,playing=false,acc=0,step=.25,dist=180,th=.8,ph=.95,auto=!reduce,loaded=false;
+
+function fmt(n){return Math.round(n).toLocaleString('en-US')}
+function clear(){
+  group.children.slice().forEach(function(o){group.remove(o);o.traverse(function(x){if(x.geometry)x.geometry.dispose();if(x.material){if(x.material.map)x.material.map.dispose();x.material.dispose()}})});
+  mesh=null;
+}
+var labels={};
+function label(txt){var c=document.createElement('canvas');c.width=512;c.height=96;var x=c.getContext('2d');
+  x.font='600 44px "Space Grotesk",system-ui,sans-serif';x.fillStyle='#9fb0d6';x.textAlign='center';x.textBaseline='middle';x.fillText(txt.slice(0,22),256,48);
+  return new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(c),transparent:true,depthWrite:false}))}
+
+// balanced binary split of a list of {v} into a rect; writes x,z,w,d (center-based)
+function place(list,x,y,w,h){
+  w=Math.max(.3,w);h=Math.max(.3,h);
+  if(list.length===1){var o=list[0];o.x=x+w/2;o.z=y+h/2;o.w=w;o.d=h;return}
+  var tot=0,i,acc=0,best=1,bd=1e18;list.forEach(function(f){tot+=f.v});
+  for(i=0;i<list.length-1;i++){acc+=list[i].v;var dd=Math.abs(acc-tot/2);if(dd<bd){bd=dd;best=i+1}}
+  var a=list.slice(0,best),b=list.slice(best),va=0;a.forEach(function(f){va+=f.v});var r=va/tot;
+  if(w>=h){place(a,x,y,w*r,h);place(b,x+w*r,y,w*(1-r),h)}else{place(a,x,y,w,h*r);place(b,x,y+h*r,w,h*(1-r))}
+}
+function sumV(n){var v=0;Object.keys(n.dirs).forEach(function(k){v+=sumV(n.dirs[k])});n.files.forEach(function(f){v+=f.v});n.v=v;return v}
+
+function load(city){
+  if(!city||!Array.isArray(city.files)||!Array.isArray(city.frames)||!city.frames.length||!city.files.length)throw new Error('not a valid city.json');
+  clear();
+  meta=city.meta||{};frames=city.frames;nF=frames.length;
+  var maxPeak=1;
+  files=city.files.map(function(f){
+    var loc=new Float32Array(nF),ed=new Uint8Array(nF),ser=f.loc.slice().sort(function(a,b){return a[0]-b[0]}),cur=0,j=0,peak=0;
+    for(var k=0;k<nF;k++){while(j<ser.length&&ser[j][0]<=k){cur=ser[j][1];ed[k]=1;j++}loc[k]=cur;if(cur>peak)peak=cur}
+    var birth=ser.length?ser[0][0]:0,heat=new Float32Array(nF);
+    for(k=0;k<nF;k++){var e=0;for(var q=Math.max(0,k-4);q<=k;q++)e+=ed[q];if(k>=birth&&k-birth<4)e+=2;heat[k]=Math.min(1,e/3)}
+    if(peak>maxPeak)maxPeak=peak;
+    return {path:f.path,loc:loc,heat:heat,ed:ed,peak:peak,v:peak+80,h:0,hc:0,parts:f.path.split('/')}
+  });
+  K=34/Math.sqrt(maxPeak);
+  // folder tree
+  var root={name:'',dirs:{},files:[]};
+  files.forEach(function(f){var n=root;for(var i=0;i<f.parts.length-1;i++){var s=f.parts[i];n=n.dirs[s]||(n.dirs[s]={name:s,dirs:{},files:[]})}n.files.push(f)});
+  sumV(root);
+  S=Math.max(60,10*Math.sqrt(files.length));root.x=0;root.z=0;root.w=S;root.d=S;
+  var plates=[];
+  (function lay(n,depth){
+    var items=Object.keys(n.dirs).map(function(k){return n.dirs[k]}).concat(n.files);
+    if(!items.length)return;
+    items.sort(function(a,b){return b.v-a.v});
+    var P=depth===0?0:(Math.min(n.w,n.d)>6?1:.25);
+    place(items,n.x-n.w/2+P,n.z-n.d/2+P,n.w-2*P,n.d-2*P);
+    Object.keys(n.dirs).forEach(function(k){plates.push({n:n.dirs[k],depth:depth+1});lay(n.dirs[k],depth+1)});
+  })(root,0);
+  files.forEach(function(f){f.w=Math.max(.5,f.w*.74);f.d=Math.max(.5,f.d*.74)});
+  plates.forEach(function(p){var n=p.n,c=new THREE.Color(0x141c3a).lerp(new THREE.Color(0x26366e),Math.min(1,p.depth/4));
+    var m=new THREE.Mesh(new THREE.BoxGeometry(Math.max(.2,n.w-.3),.2,Math.max(.2,n.d-.3)),new THREE.MeshLambertMaterial({color:c}));
+    m.position.set(n.x,-.15+p.depth*.04,n.z);group.add(m);
+    if(p.depth<=2&&n.w>10&&n.d>6){var s=label(n.name),sw=Math.min(18,n.w*.9);s.scale.set(sw,sw*.19,1);s.position.set(n.x,1.2,n.z+n.d/2-.3);group.add(s)}
+  });
+  var geo=new THREE.BoxGeometry(1,1,1);geo.translate(0,.5,0);
+  mesh=new THREE.InstancedMesh(geo,new THREE.MeshLambertMaterial({color:0xffffff}),files.length);
+  files.forEach(function(f,i){mesh.setColorAt(i,col.set(0x4b5d8a))});group.add(mesh);
+  // roads
+  edges=(city.edges||[]).filter(function(e){return files[e[0]]&&files[e[1]]}).map(function(e){return [files[e[0]],files[e[1]]]})
+    .sort(function(a,b){return (b[0].peak+b[1].peak)-(a[0].peak+a[1].peak)}).slice(0,800);
+  pos=new Float32Array(Math.max(1,edges.length)*SEG*6);lg=new THREE.BufferGeometry();
+  lg.setAttribute('position',new THREE.BufferAttribute(pos,3));
+  var lines=new THREE.LineSegments(lg,new THREE.LineBasicMaterial({color:0x5ad1e6,transparent:true,opacity:.4}));lines.frustumCulled=false;group.add(lines);
+  scene.fog=new THREE.Fog(0x0b1020,S*1.3,S*3.4);
+  dist=S*1.75;auto=!reduce;
+  $('title').textContent=meta.repo||'city';
+  $('sub').textContent=fmt(meta.commits||nF)+' commits · '+fmt(files.length)+' files · '+nF+' steps';
+  slider.max=nF-1;step=Math.min(.4,Math.max(.06,30/nF));
+  stats.hidden=false;empty.style.display='none';loaded=true;
+  setCommit(0);setPlay(!reduce);if(reduce)setCommit(nF-1);
+}
+function setCommit(c){
+  target=c;slider.value=c;var fr=frames[c]||{};
+  msg.innerHTML='<b>step '+(c+1)+' of '+nF+'</b> · '+(fr.date||'')+' · '+(fr.hash||'')+' '+String(fr.msg||'').replace(/[<>&]/g,'');
+  var n=0,l=0,hf=null,hh=0;
+  files.forEach(function(f){var v=f.loc[c];if(v>0){n++;l+=v;if(f.heat[c]>hh){hh=f.heat[c];hf=f}}});
+  stats.textContent=fmt(n)+' files · '+fmt(l)+' lines'+(hf?'\nhottest: '+hf.path:'');
+  stats.style.whiteSpace='pre-line';
+}
+function setPlay(p){playing=p;btn.textContent=p?'Pause':(target>=nF-1?'Replay':'Play')}
+btn.onclick=function(){if(!loaded)return;if(!playing&&target>=nF-1)setCommit(0);setPlay(!playing)};
+slider.oninput=function(){if(loaded){setCommit(+slider.value);setPlay(false)}};
+
+// ---------- loading city.json ----------
+function fromText(t,name){try{load(JSON.parse(t))}catch(e){alert('Could not open '+(name||'file')+': '+e.message)}}
+$('file').onchange=function(e){var f=e.target.files[0];if(f)f.text().then(function(t){fromText(t,f.name)})};
+function fromUrl(u,quiet){return fetch(u).then(function(r){if(!r.ok)throw new Error(r.status);return r.text()}).then(function(t){fromText(t,u)}).catch(function(){if(!quiet)alert('Could not fetch '+u+'. If you opened this file directly, serve the folder over http (npx serve) or use Open city.json.')})}
+$('ex').onclick=function(){fromUrl('examples/express.city.json')};
+['dragenter','dragover'].forEach(function(ev){addEventListener(ev,function(e){e.preventDefault();document.body.classList.add('drag')})});
+addEventListener('dragleave',function(){document.body.classList.remove('drag')});
+addEventListener('drop',function(e){e.preventDefault();document.body.classList.remove('drag');var f=e.dataTransfer&&e.dataTransfer.files[0];if(f)f.text().then(function(t){fromText(t,f.name)})});
+
+// ---------- camera ----------
+var drag=null,ptrs={},pinch=0,mouse=new THREE.Vector2();
+canvas.addEventListener('pointerdown',function(e){canvas.setPointerCapture(e.pointerId);ptrs[e.pointerId]=e;drag={x:e.clientX,y:e.clientY};auto=false});
+canvas.addEventListener('pointerup',function(e){delete ptrs[e.pointerId];drag=null;pinch=0});
+canvas.addEventListener('pointermove',function(e){
+  mouse.set(e.clientX/innerWidth*2-1,-(e.clientY/innerHeight)*2+1);mouse.px=e.clientX;mouse.py=e.clientY;
+  if(ptrs[e.pointerId])ptrs[e.pointerId]=e;var k=Object.keys(ptrs);
+  if(k.length===2){var a=ptrs[k[0]],b=ptrs[k[1]],d=Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY);if(pinch)dist=Math.min(S*4,Math.max(S*.25,dist*pinch/d));pinch=d;return}
+  if(drag){th-=(e.clientX-drag.x)*.006;ph=Math.min(1.45,Math.max(.12,ph-(e.clientY-drag.y)*.006));drag={x:e.clientX,y:e.clientY}}
+});
+canvas.addEventListener('wheel',function(e){e.preventDefault();dist=Math.min(S*4,Math.max(S*.25,dist*(1+e.deltaY*.001)));auto=false},{passive:false});
+function resize(){renderer.setSize(innerWidth,innerHeight,false);cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix()}
+addEventListener('resize',resize);resize();
+
+// ---------- render loop ----------
+var ray=new THREE.Raycaster(),clock=new THREE.Clock();
+function frame(){
+  var dt=Math.min(.05,clock.getDelta());
+  if(loaded){
+    if(playing){acc+=dt;if(acc>step){acc=0;if(target<nF-1)setCommit(target+1);else setPlay(false)}}
+    if(auto)th+=dt*.06;
+    var k=1-Math.pow(.0004,dt),i;
+    for(i=0;i<files.length;i++){var f=files[i];
+      f.h+=(Math.sqrt(f.loc[target])*K-f.h)*k;f.hc+=(f.heat[target]-f.hc)*k;
+      var vis=f.h>.05;
+      dummy.position.set(f.x,0,f.z);dummy.scale.set(vis?f.w:.001,Math.max(.001,f.h),vis?f.d:.001);dummy.updateMatrix();mesh.setMatrixAt(i,dummy.matrix);
+      if(f.hc<.5)col.copy(C0).lerp(C1,f.hc*2);else col.copy(C1).lerp(C2,(f.hc-.5)*2);
+      mesh.setColorAt(i,col)}
+    mesh.instanceMatrix.needsUpdate=true;mesh.instanceColor.needsUpdate=true;
+    var o=0;
+    edges.forEach(function(ed){
+      var a=ed[0],b=ed[1],ok=a.h>1&&b.h>1,ay=a.h,by=b.h,lift=Math.hypot(a.x-b.x,a.z-b.z)*.28+Math.max(ay,by)+2,px,py,pz;
+      for(var s=0;s<=SEG;s++){var t=s/SEG,x=a.x+(b.x-a.x)*t,z=a.z+(b.z-a.z)*t,y=ay+(by-ay)*t+Math.sin(Math.PI*t)*lift;
+        if(s>0){var q=o*6;if(ok){pos[q]=px;pos[q+1]=py;pos[q+2]=pz;pos[q+3]=x;pos[q+4]=y;pos[q+5]=z}else{for(var z2=0;z2<6;z2++)pos[q+z2]=0}o++}
+        px=x;py=y;pz=z}
+    });
+    lg.attributes.position.needsUpdate=true;
+    if(!drag&&mouse.px!==undefined){
+      ray.setFromCamera(mouse,cam);var hit=ray.intersectObject(mesh)[0];
+      if(hit&&hit.instanceId!==undefined&&files[hit.instanceId]&&files[hit.instanceId].h>.3){var g=files[hit.instanceId],n=0;
+        for(var m=0;m<=target;m++)n+=g.ed[m];
+        tip.style.display='block';tip.style.left=Math.min(innerWidth-200,mouse.px+14)+'px';tip.style.top=(mouse.py+14)+'px';
+        tip.innerHTML='<b>'+g.path.replace(/[<>&]/g,'')+'</b><br>'+fmt(g.loc[target])+' lines · '+n+' edit steps so far'}
+      else tip.style.display='none'}
+  }
+  cam.position.set(Math.sin(th)*Math.sin(ph)*dist,Math.cos(ph)*dist,Math.cos(th)*Math.sin(ph)*dist);cam.lookAt(0,S*.06,0);
+  renderer.render(scene,cam);requestAnimationFrame(frame);
+}
+frame();
+
+// ---------- boot: preset data, ?city=url, or bundled example ----------
+var qp=new URLSearchParams(location.search).get('city');
+if(window.GITOPOLIS_CITY)load(window.GITOPOLIS_CITY);
+else if(qp)fromUrl(qp);
+else if(location.protocol!=='file:')fromUrl('examples/express.city.json',true);
+})();
+</script>
+</body>
+</html>
